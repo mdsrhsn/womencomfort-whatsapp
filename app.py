@@ -36,6 +36,8 @@ INBOX_API_KEY = os.environ.get("INBOX_API_KEY", "")          # shared with Parce
 AUTO_CONFIRM = os.environ.get("AUTO_CONFIRM") == "1"          # send order_confirm on new orders
 CONFIRM_TEMPLATE = os.environ.get("CONFIRM_TEMPLATE", "order_confirm")
 CONFIRM_LANG = os.environ.get("CONFIRM_LANG", "en")
+REPLY_YES = os.environ.get("REPLY_YES", "Shukriya {name}! Aap ka order {order} confirm ho gaya hai. In sha Allah jald dispatch kar diya jayega.")
+REPLY_NO = os.environ.get("REPLY_NO", "Shukriya {name}, aap ka jawab mil gaya. Agar koi sawal ho ya order mein koi tabdeeli chahiye to isi chat par message kar dein.")
 LABELS = [l.strip() for l in os.environ.get(
     "LABELS", "New,Order Confirmed,Pending,Return,Complaint,Done").split(",") if l.strip()]
 
@@ -135,6 +137,20 @@ class ShopOrder(db.Model):
     confirm_error = db.Column(db.String(300))
 
 
+class OrderReply(db.Model):
+    __tablename__ = "order_replies"
+    id = db.Column(db.Integer, primary_key=True)
+    order_id = db.Column(db.Integer, unique=True, index=True)
+    answer = db.Column(db.String(10))
+    created_at = db.Column(db.DateTime, default=utcnow)
+
+
+class AppSetting(db.Model):
+    __tablename__ = "app_settings"
+    key = db.Column(db.String(60), primary_key=True)
+    value = db.Column(db.Text)
+
+
 class QuickReply(db.Model):
     __tablename__ = "quick_replies"
     id = db.Column(db.Integer, primary_key=True)
@@ -154,6 +170,16 @@ class WebhookLog(db.Model):
 def init_db():
     with app.app_context():
         db.create_all()
+        pw = os.environ.get("ADMIN_PASSWORD")
+        admin = User.query.filter(func.lower(User.username) == os.environ.get("ADMIN_USERNAME", "admin").lower()).first()
+        if pw and admin:
+            fp = hashlib.sha256(("v1:" + pw).encode()).hexdigest()
+            row = db.session.get(AppSetting, "admin_pw_fp")
+            if not row or row.value != fp:
+                admin.password_hash = generate_password_hash(pw)
+                admin.active = True
+                db.session.merge(AppSetting(key="admin_pw_fp", value=fp))
+                db.session.commit()
         if not User.query.first():
             username = os.environ.get("ADMIN_USERNAME", "admin")
             password = os.environ.get("ADMIN_PASSWORD")
@@ -360,6 +386,27 @@ def parse_inbound(msg):
     return t, body, media_id, mime, filename
 
 
+def auto_reply_order(c, answer):
+    """Customer pressed Yes/No on our order_confirm template: send one thank-you text (window is open now)."""
+    db.session.flush()
+    done = db.session.query(OrderReply.order_id)
+    o = (ShopOrder.query.filter(ShopOrder.contact_id == c.id, ShopOrder.confirm_sent_at.isnot(None),
+                                ~ShopOrder.id.in_(done))
+         .order_by(ShopOrder.confirm_sent_at.desc()).first())
+    if not o or not WA_TOKEN:
+        return
+    db.session.add(OrderReply(order_id=o.id, answer=answer))
+    text = (REPLY_YES if answer == "yes" else REPLY_NO).format(name=first_name(o.customer or c.profile_name),
+                                                               order=o.name or "")
+    try:
+        wamid = wa_post_message({"to": c.wa_id, "type": "text", "text": {"body": text}})
+        db.session.add(Message(wamid=wamid, contact_id=c.id, direction="out", msg_type="text", body=text,
+                               status="sent", created_at=utcnow() + timedelta(seconds=1)))
+    except Exception as e:
+        db.session.add(Message(contact_id=c.id, direction="out", msg_type="text", body=text,
+                               status="failed", error=str(e)[:500], created_at=utcnow() + timedelta(seconds=1)))
+
+
 def handle_webhook(data):
     for entry in data.get("entry", []):
         for change in entry.get("changes", []):
@@ -387,6 +434,8 @@ def handle_webhook(data):
                         c.label = "Order Confirmed"
                     elif answer == "no":
                         c.label = "Pending"
+                    if answer in ("yes", "no"):
+                        auto_reply_order(c, answer)
                 c.unread = (c.unread or 0) + 1
                 c.last_message_at = ts
                 c.last_inbound_at = ts

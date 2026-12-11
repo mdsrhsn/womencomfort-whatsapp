@@ -19,8 +19,9 @@
   <h1>{{ brand }} Inbox</h1>
   <p>WhatsApp shared inbox</p>
   {% with msgs = get_flashed_messages() %}{% for m in msgs %}<div class="err">{{ m }}</div>{% endfor %}{% endwith %}
-  <input name="username" placeholder="Username" autofocus autocomplete="username" required>
-  <input name="password" type="password" placeholder="Password" autocomplete="current-password" required>
+  <input name="username" placeholder="Username" autofocus autocomplete="username" autocapitalize="off" autocorrect="off" spellcheck="false" required>
+  <input name="password" id="pw" type="password" placeholder="Password" autocomplete="current-password" autocapitalize="off" autocorrect="off" spellcheck="false" required>
+  <label style="display:block;font-size:13px;color:#54656f;margin:-4px 0 10px"><input type="checkbox" onclick="document.getElementById('pw').type=this.checked?'text':'password'" style="width:auto;margin:0 6px 0 0">Password dikhayein</label>
   <button type="submit">Login</button>
 </form>
 </body>
