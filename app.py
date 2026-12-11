@@ -329,6 +329,12 @@ def handle_webhook(data):
                             reply_to=(msg.get("context") or {}).get("id"),
                             raw=json.dumps(msg)[:20000])
                 db.session.add(m)
+                if t in ("button", "interactive") and body:
+                    answer = body.strip().lower()
+                    if answer == "yes":
+                        c.label = "Order Confirmed"
+                    elif answer == "no":
+                        c.label = "Pending"
                 c.unread = (c.unread or 0) + 1
                 c.last_message_at = ts
                 c.last_inbound_at = ts
@@ -789,6 +795,65 @@ def media_proxy(media_id):
     return resp
 
 
+DEFAULT_TEMPLATES = [
+    {
+        "name": "order_confirm",
+        "language": "en",
+        "category": "UTILITY",
+        "components": [
+            {"type": "BODY",
+             "text": "Assalam o Alaikum {{1}}! Women Comforts se order karne ka shukriya. Aap ka order {{2}}, total Rs {{3}}. Order confirm karne ke liye Yes dabayein.",
+             "example": {"body_text": [["Ayesha", "#1234", "2,350"]]}},
+            {"type": "BUTTONS", "buttons": [{"type": "QUICK_REPLY", "text": "Yes"},
+                                            {"type": "QUICK_REPLY", "text": "No"}]},
+        ],
+    },
+    {
+        "name": "customer_followup",
+        "language": "en",
+        "category": "UTILITY",
+        "components": [
+            {"type": "BODY",
+             "text": "Assalam o Alaikum {{1}}, main Women Comforts se baat kar raha hoon. Aap ke order ya sawal ke baare mein rabta kar rahe hain. Jawab dene ke liye yahan message kar dein.",
+             "example": {"body_text": [["Ayesha"]]}},
+        ],
+    },
+    {
+        "name": "simple_hello",
+        "language": "en",
+        "category": "MARKETING",
+        "components": [
+            {"type": "BODY",
+             "text": "Assalam o Alaikum! Women Comforts ki taraf se aap se rabta kar rahe hain. Baat karne ke liye is message ka jawab de dein."},
+        ],
+    },
+]
+
+
+def create_default_templates():
+    """Submit the default templates to Meta once (skips names that already exist)."""
+    if not (WA_TOKEN and WA_WABA_ID):
+        print("[templates] token or WABA id missing", flush=True)
+        return
+    try:
+        r = requests.get(f"{GRAPH}/{WA_WABA_ID}/message_templates", headers=graph_headers(),
+                         params={"fields": "name,status", "limit": 200}, timeout=30)
+        existing = {t["name"]: t.get("status") for t in r.json().get("data", [])}
+    except Exception as e:
+        print(f"[templates] list failed: {e}", flush=True)
+        return
+    for t in DEFAULT_TEMPLATES:
+        if t["name"] in existing:
+            print(f"[templates] {t['name']} already exists: {existing[t['name']]}", flush=True)
+            continue
+        try:
+            r = requests.post(f"{GRAPH}/{WA_WABA_ID}/message_templates", headers=graph_headers(),
+                              json=t, timeout=30)
+            print(f"[templates] {t['name']} -> {r.status_code} {r.text[:400]}", flush=True)
+        except Exception as e:
+            print(f"[templates] {t['name']} failed: {e}", flush=True)
+
+
 def subscribe_app_to_waba():
     """Make sure Meta sends this WhatsApp account's messages to our app (safe to repeat)."""
     if not (WA_TOKEN and WA_WABA_ID):
@@ -818,6 +883,8 @@ def wa_connection_status():
 
 init_db()
 threading.Thread(target=subscribe_app_to_waba, daemon=True).start()
+if os.environ.get("CREATE_TEMPLATES") == "1":
+    threading.Thread(target=create_default_templates, daemon=True).start()
 
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 5000)), debug=True)
