@@ -498,9 +498,11 @@ def users_page():
                 db.session.commit()
         return redirect(url_for("users_page"))
     logs = WebhookLog.query.order_by(WebhookLog.id.desc()).limit(10).all()
+    if request.args.get("subscribe"):
+        subscribe_app_to_waba()
     return render_template("users.html", user=request.user, users=User.query.order_by(User.id).all(),
                            quick=QuickReply.query.order_by(QuickReply.title).all(), logs=logs,
-                           brand=BRAND_NAME, forward=len(FORWARD_URLS))
+                           brand=BRAND_NAME, forward=len(FORWARD_URLS), wa=wa_connection_status())
 
 
 @app.route("/password", methods=["POST"])
@@ -787,7 +789,35 @@ def media_proxy(media_id):
     return resp
 
 
+def subscribe_app_to_waba():
+    """Make sure Meta sends this WhatsApp account's messages to our app (safe to repeat)."""
+    if not (WA_TOKEN and WA_WABA_ID):
+        return
+    try:
+        requests.post(f"{GRAPH}/{WA_WABA_ID}/subscribed_apps", headers=graph_headers(), timeout=20)
+    except Exception:
+        pass
+
+
+def wa_connection_status():
+    if not WA_TOKEN:
+        return {"ok": False, "text": "WA_TOKEN set nahi"}
+    try:
+        r = requests.get(f"{GRAPH}/{WA_PHONE_NUMBER_ID}", headers=graph_headers(),
+                         params={"fields": "display_phone_number,verified_name,quality_rating"}, timeout=15)
+        d = r.json()
+        if r.status_code >= 400:
+            return {"ok": False, "text": d.get("error", {}).get("message", "error")[:200]}
+        sub = requests.get(f"{GRAPH}/{WA_WABA_ID}/subscribed_apps", headers=graph_headers(), timeout=15).json()
+        apps = [a.get("whatsapp_business_api_data", {}).get("name") for a in sub.get("data", [])]
+        return {"ok": True, "text": f"{d.get('verified_name')} {d.get('display_phone_number')} "
+                                    f"(quality {d.get('quality_rating')}). Subscribed apps: {', '.join(filter(None, apps)) or 'none'}"}
+    except Exception as e:
+        return {"ok": False, "text": str(e)[:200]}
+
+
 init_db()
+threading.Thread(target=subscribe_app_to_waba, daemon=True).start()
 
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 5000)), debug=True)

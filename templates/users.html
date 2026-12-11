@@ -28,6 +28,12 @@
   {% with msgs = get_flashed_messages() %}{% for m in msgs %}<div class="flash">{{ m }}</div>{% endfor %}{% endwith %}
 
   <div class="card">
+    <h2>WhatsApp connection</h2>
+    <p class="{{ 'good' if wa.ok else 'bad' }}" style="margin:0">{{ 'Connected: ' if wa.ok else 'Not connected: ' }}{{ wa.text }}</p>
+    {% if wa.ok %}<p style="margin:8px 0 0;font-size:13px"><a href="/users?subscribe=1">Messages subscription dobara chalayein</a></p>{% endif %}
+  </div>
+
+  <div class="card">
     <h2>Team users</h2>
     <table>
       <tr><th>Name</th><th>Username</th><th>Role</th><th>Status</th><th></th></tr>
