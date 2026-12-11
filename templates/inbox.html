@@ -139,7 +139,14 @@
         <select id="qr"><option value="">Quick reply</option></select>
         <label class="iconbtn" title="File / photo">📎<input type="file" id="file" style="display:none"></label>
         <textarea id="text" rows="1" placeholder="Message likhein (Enter = send, Shift+Enter = nayi line)"></textarea>
+        <button class="iconbtn" id="micBtn" title="Voice message record karein" onclick="startRec()">🎤</button>
         <button id="sendBtn" onclick="send()">Send</button>
+      </div>
+      <div class="comp" id="recBar" style="display:none;align-items:center">
+        <span style="color:#d92d20;font-size:18px">●</span>
+        <span id="recTime" style="flex:1;font-size:15px">0:00 recording...</span>
+        <button class="iconbtn" onclick="stopRec(false)">✕ Cancel</button>
+        <button id="recSend" onclick="stopRec(true)">Send voice</button>
       </div>
     </div>
   </div>
@@ -301,6 +308,45 @@ async function send() {
   } catch (e) { alert("Message nahi gaya: " + e.message); }
   sending = false; $("sendBtn").disabled = false; $("sendBtn").textContent = "Send";
   await loadMessages(true); loadContacts();
+}
+let rec = null, recChunks = [], recTimer = null, recStart = 0, recStream = null;
+async function startRec() {
+  if (!current || rec) return;
+  try { recStream = await navigator.mediaDevices.getUserMedia({audio: true}); }
+  catch (e) { alert("Microphone ki ijazat nahi mili. Browser mein mic allow karein."); return; }
+  const types = ["audio/ogg;codecs=opus", "audio/webm;codecs=opus", "audio/webm", "audio/mp4"];
+  const mt = types.find(t => window.MediaRecorder && MediaRecorder.isTypeSupported(t)) || "";
+  rec = new MediaRecorder(recStream, mt ? {mimeType: mt} : {});
+  recChunks = [];
+  rec.ondataavailable = e => { if (e.data.size) recChunks.push(e.data); };
+  rec.start();
+  recStart = Date.now();
+  $("comp").style.display = "none"; $("recBar").style.display = "flex";
+  recTimer = setInterval(() => {
+    const s = Math.floor((Date.now() - recStart) / 1000);
+    $("recTime").textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")} recording...`;
+    if (s >= 600) stopRec(true);
+  }, 500);
+}
+function stopRec(doSend) {
+  if (!rec) return;
+  const r = rec; rec = null; clearInterval(recTimer);
+  r.onstop = async () => {
+    recStream.getTracks().forEach(t => t.stop());
+    $("recBar").style.display = "none"; $("comp").style.display = "flex";
+    if (!doSend || !recChunks.length) return;
+    const blob = new Blob(recChunks, {type: r.mimeType || "audio/webm"});
+    const fd = new FormData();
+    fd.append("file", blob, "voice." + ((r.mimeType || "").includes("mp4") ? "m4a" : "webm"));
+    fd.append("voice", "1");
+    if (replyTo) fd.append("reply_to", replyTo);
+    $("micBtn").disabled = true; $("micBtn").textContent = "...";
+    try { await api(`/api/contacts/${current}/send`, {method: "POST", body: fd}); clearReply(); }
+    catch (e) { alert("Voice message nahi gaya: " + e.message); }
+    $("micBtn").disabled = false; $("micBtn").textContent = "🎤";
+    await loadMessages(true); loadContacts();
+  };
+  r.stop();
 }
 $("text").addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } });
 function autosize() { const t = $("text"); t.style.height = "auto"; t.style.height = Math.min(140, t.scrollHeight) + "px"; }

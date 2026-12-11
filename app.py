@@ -211,16 +211,34 @@ def wa_post_message(payload):
     return data["messages"][0]["id"]
 
 
-def wa_upload_media(file_storage):
-    files = {"file": (file_storage.filename, file_storage.stream, file_storage.mimetype)}
+def wa_upload_media(file_storage=None, filename=None, content=None, mime=None):
+    if file_storage is not None:
+        filename, content, mime = file_storage.filename, file_storage.stream, file_storage.mimetype
+    files = {"file": (filename, content, mime)}
     r = requests.post(f"{GRAPH}/{WA_PHONE_NUMBER_ID}/media", headers=graph_headers(),
-                      data={"messaging_product": "whatsapp", "type": file_storage.mimetype},
+                      data={"messaging_product": "whatsapp", "type": mime},
                       files=files, timeout=120)
     data = r.json() if r.content else {}
     if r.status_code >= 400:
         err = data.get("error", {})
         raise RuntimeError(err.get("error_user_msg") or err.get("message") or r.text[:300])
     return data["id"]
+
+
+def to_ogg_opus(raw):
+    """Browser recordings (webm/mp4) -> OGG/Opus, the format WhatsApp plays as a voice note."""
+    import subprocess, tempfile
+    import imageio_ffmpeg
+    exe = imageio_ffmpeg.get_ffmpeg_exe()
+    with tempfile.TemporaryDirectory() as d:
+        src, dst = os.path.join(d, "in"), os.path.join(d, "voice.ogg")
+        with open(src, "wb") as f:
+            f.write(raw)
+        subprocess.run([exe, "-y", "-loglevel", "error", "-i", src, "-vn", "-ac", "1", "-ar", "48000",
+                        "-c:a", "libopus", "-b:a", "32k", "-application", "voip", dst],
+                       check=True, timeout=120)
+        with open(dst, "rb") as f:
+            return f.read()
 
 
 def wa_mark_read(wamid):
@@ -686,7 +704,16 @@ def api_send(cid):
     text = (request.form.get("text") or "").strip()
     ctx = {"context": {"message_id": reply_to}} if reply_to else {}
     try:
-        if upload and upload.filename:
+        if upload and upload.filename and request.form.get("voice") == "1":
+            ogg = to_ogg_opus(upload.read())
+            media_id = wa_upload_media(filename="voice.ogg", content=ogg, mime="audio/ogg")
+            try:
+                wamid = wa_post_message({"to": c.wa_id, "type": "audio",
+                                         "audio": {"id": media_id, "voice": True}, **ctx})
+            except RuntimeError:
+                wamid = wa_post_message({"to": c.wa_id, "type": "audio", "audio": {"id": media_id}, **ctx})
+            m = record_out(c, "audio", None, wamid, media_id, "audio/ogg", "voice.ogg")
+        elif upload and upload.filename:
             kind = media_kind(upload.mimetype)
             media_id = wa_upload_media(upload)
             part = {"id": media_id}
