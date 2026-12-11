@@ -32,6 +32,10 @@ META_APP_SECRET = os.environ.get("META_APP_SECRET", "")
 # Comma separated URLs that get a copy of every webhook (e.g. an n8n agent)
 FORWARD_URLS = [u.strip() for u in os.environ.get("FORWARD_URLS", "").split(",") if u.strip()]
 BRAND_NAME = os.environ.get("BRAND_NAME", "Women Comforts")
+INBOX_API_KEY = os.environ.get("INBOX_API_KEY", "")          # shared with ParcelPilot
+AUTO_CONFIRM = os.environ.get("AUTO_CONFIRM") == "1"          # send order_confirm on new orders
+CONFIRM_TEMPLATE = os.environ.get("CONFIRM_TEMPLATE", "order_confirm")
+CONFIRM_LANG = os.environ.get("CONFIRM_LANG", "en")
 LABELS = [l.strip() for l in os.environ.get(
     "LABELS", "New,Order Confirmed,Pending,Return,Complaint,Done").split(",") if l.strip()]
 
@@ -114,6 +118,23 @@ class Message(db.Model):
     raw = db.Column(db.Text)
 
 
+class ShopOrder(db.Model):
+    __tablename__ = "shop_orders"
+    id = db.Column(db.Integer, primary_key=True)
+    ref = db.Column(db.String(80), unique=True, index=True)      # ParcelPilot / Shopify order id
+    contact_id = db.Column(db.Integer, db.ForeignKey("contacts.id"), index=True)
+    name = db.Column(db.String(40), index=True)                   # e.g. #1234
+    customer = db.Column(db.String(120))
+    city = db.Column(db.String(80))
+    total = db.Column(db.Float, default=0)
+    products = db.Column(db.Text)
+    status = db.Column(db.String(60))
+    created_at = db.Column(db.DateTime, index=True)
+    cancelled = db.Column(db.Boolean, default=False)
+    confirm_sent_at = db.Column(db.DateTime)
+    confirm_error = db.Column(db.String(300))
+
+
 class QuickReply(db.Model):
     __tablename__ = "quick_replies"
     id = db.Column(db.Integer, primary_key=True)
@@ -162,7 +183,7 @@ def login_required(f):
         if not u:
             if request.path.startswith("/api/"):
                 return jsonify({"error": "login required"}), 401
-            return redirect(url_for("login", next=request.path))
+            return redirect(url_for("login", next=request.full_path.rstrip("?")))
         request.user = u
         return f(*a, **kw)
     return wrapper
@@ -276,6 +297,19 @@ def preview_for(m):
     return {"image": "📷 Photo", "video": "🎥 Video", "audio": "🎤 Voice/Audio",
             "document": "📄 " + (m.filename or "Document"), "sticker": "Sticker",
             "location": "📍 Location"}.get(m.msg_type, m.msg_type)
+
+
+def normalize_pk(raw):
+    num = "".join(ch for ch in str(raw or "") if ch.isdigit())
+    if num.startswith("00"):
+        num = num[2:]
+    if num.startswith("0092"):
+        num = num[4:]
+    if num.startswith("03") and len(num) == 11:
+        num = "92" + num[1:]
+    elif num.startswith("3") and len(num) == 10:
+        num = "92" + num
+    return num if 10 <= len(num) <= 15 else ""
 
 
 def get_or_create_contact(wa_id, name=None, label=None):
@@ -592,17 +626,30 @@ def api_contacts():
         q = q.filter(Contact.archived.is_(True))
     if f != "archived":
         q = q.filter(or_(Contact.archived.is_(False), Contact.archived.is_(None)))
-    if request.args.get("all_contacts") != "1":
+    s = (request.args.get("q") or "").strip()
+    last_order = db.session.query(ShopOrder.contact_id, func.max(ShopOrder.created_at).label("lo")) \
+        .group_by(ShopOrder.contact_id).subquery()
+    if f == "customers":
+        q = q.join(last_order, last_order.c.contact_id == Contact.id)
+    elif request.args.get("all_contacts") != "1" and not s:
         q = q.filter(Contact.has_chat.is_(True))
     label = request.args.get("label")
     if label:
         q = q.filter(Contact.label == label)
-    s = (request.args.get("q") or "").strip()
     if s:
         like = f"%{s}%"
-        q = q.filter(or_(Contact.wa_id.ilike(like), Contact.profile_name.ilike(like),
-                         Contact.custom_name.ilike(like), Contact.notes.ilike(like)))
-    q = q.filter(Contact.last_message_at.isnot(None)).order_by(Contact.last_message_at.desc()).limit(300)
+        digits = normalize_pk(s) or "".join(ch for ch in s if ch.isdigit())
+        conds = [Contact.profile_name.ilike(like), Contact.custom_name.ilike(like), Contact.notes.ilike(like),
+                 Contact.id.in_(db.session.query(ShopOrder.contact_id).filter(ShopOrder.name.ilike(like)))]
+        if digits:
+            conds.append(Contact.wa_id.ilike(f"%{digits[-10:]}%"))
+        q = q.filter(or_(*conds))
+    if f == "customers":
+        q = q.order_by(last_order.c.lo.desc()).limit(300)
+    elif s:
+        q = q.order_by(Contact.last_message_at.desc().nullslast(), Contact.id.desc()).limit(300)
+    else:
+        q = q.filter(Contact.last_message_at.isnot(None)).order_by(Contact.last_message_at.desc()).limit(300)
     contacts = [contact_json(c, users_by_id) for c in q.all()]
     total_unread = db.session.query(func.coalesce(func.sum(Contact.unread), 0)).scalar() or 0
     last_in = db.session.query(func.max(Message.id)).filter(Message.direction == "in").scalar() or 0
@@ -626,7 +673,12 @@ def api_messages(cid):
         db.session.commit()
         if last_in and last_in.wamid and WA_TOKEN and os.environ.get("SEND_READ_RECEIPTS", "1") == "1":
             threading.Thread(target=wa_mark_read, args=(last_in.wamid,), daemon=True).start()
+    orders = ShopOrder.query.filter_by(contact_id=cid).order_by(ShopOrder.created_at.desc()).limit(5).all()
     return jsonify({"contact": contact_json(c, users_by_id),
+                    "orders": [{"name": o.name, "total": o.total, "city": o.city, "products": o.products,
+                                "status": o.status, "cancelled": bool(o.cancelled),
+                                "confirm_sent": bool(o.confirm_sent_at),
+                                "at": o.created_at.isoformat() + "Z" if o.created_at else None} for o in orders],
                     "messages": [message_json(m, users_by_id) for m in msgs]})
 
 
@@ -657,12 +709,8 @@ def api_update_contact(cid):
 def api_new_contact():
     check_csrf()
     data = request.get_json(force=True) or {}
-    num = "".join(ch for ch in str(data.get("number", "")) if ch.isdigit())
-    if num.startswith("00"):
-        num = num[2:]
-    if num.startswith("03") and len(num) == 11:
-        num = "92" + num[1:]
-    if len(num) < 10:
+    num = normalize_pk(data.get("number", ""))
+    if not num:
         return jsonify({"error": "Number theek nahi"}), 400
     c = get_or_create_contact(num)
     c.has_chat = True
@@ -783,17 +831,109 @@ def api_send_template(cid):
     data = request.get_json(force=True) or {}
     name, lang = data.get("name"), data.get("language", "en")
     params = [str(p) for p in data.get("params", [])]
-    tpl = {"name": name, "language": {"code": lang}}
-    if params:
-        tpl["components"] = [{"type": "body", "parameters": [{"type": "text", "text": p} for p in params]}]
     body = data.get("preview") or f"Template: {name}"
     try:
-        wamid = wa_post_message({"to": c.wa_id, "type": "template", "template": tpl})
-        m = record_out(c, "template", body, wamid)
+        m = send_template_to(c, name, lang, params, body, request.user.id)
+        db.session.commit()
     except Exception as e:
         m = record_out(c, "template", body, error=str(e)[:500])
         return jsonify({"error": str(e)[:300], "message": message_json(m, users_by_id)}), 502
     return jsonify({"message": message_json(m, users_by_id)})
+
+
+def send_template_to(c, name, lang, params, preview, user_id=None):
+    tpl = {"name": name, "language": {"code": lang}}
+    if params:
+        tpl["components"] = [{"type": "body", "parameters": [{"type": "text", "text": p} for p in params]}]
+    wamid = wa_post_message({"to": c.wa_id, "type": "template", "template": tpl})
+    m = Message(wamid=wamid, contact_id=c.id, direction="out", msg_type="template", body=preview,
+                status="sent", sent_by=user_id)
+    db.session.add(m)
+    c.has_chat = True
+    c.last_message_at = utcnow()
+    c.last_preview = (preview or "")[:300]
+    return m
+
+
+def first_name(n):
+    n = (n or "").strip()
+    return n.split()[0].title() if n else "Customer"
+
+
+@app.route("/api/ext/orders", methods=["POST"])
+def api_ext_orders():
+    """ParcelPilot pushes Shopify orders here: saves customers and (optionally) sends order confirmation."""
+    key = request.headers.get("X-Api-Key", "")
+    if not INBOX_API_KEY or not hmac.compare_digest(key, INBOX_API_KEY):
+        return jsonify({"error": "bad key"}), 401
+    data = request.get_json(force=True) or {}
+    allow_confirm = bool(data.get("confirm")) and AUTO_CONFIRM and WA_TOKEN
+    saved = confirmed = skipped = 0
+    errors = []
+    for row in data.get("orders", [])[:1000]:
+        num = normalize_pk(row.get("phone"))
+        ref = str(row.get("ref") or "")[:80]
+        if not num or not ref:
+            skipped += 1
+            continue
+        c = Contact.query.filter_by(wa_id=num).first()
+        if not c:
+            c = Contact(wa_id=num, profile_name=(row.get("customer") or "")[:200] or None)
+            db.session.add(c)
+            db.session.flush()
+        elif not c.profile_name and row.get("customer"):
+            c.profile_name = row["customer"][:200]
+        o = ShopOrder.query.filter_by(ref=ref).first()
+        if not o:
+            o = ShopOrder(ref=ref)
+            db.session.add(o)
+        o.contact_id = c.id
+        o.name = (row.get("name") or "")[:40]
+        o.customer = (row.get("customer") or "")[:120]
+        o.city = (row.get("city") or "")[:80]
+        o.total = float(row.get("total") or 0)
+        o.products = (row.get("products") or "")[:2000]
+        o.status = (row.get("status") or "")[:60]
+        o.cancelled = bool(row.get("cancelled"))
+        try:
+            ca = datetime.fromisoformat(str(row.get("created_at")).replace("Z", "+00:00")) if row.get("created_at") else None
+            o.created_at = ca.astimezone(timezone.utc).replace(tzinfo=None) if ca and ca.tzinfo else ca
+        except ValueError:
+            o.created_at = None
+        saved += 1
+        fresh = o.created_at and utcnow() - o.created_at < timedelta(hours=6)
+        if allow_confirm and fresh and not o.cancelled and not o.confirm_sent_at and confirmed < 50:
+            params = [first_name(o.customer), o.name or "-", f"{o.total:,.0f}"]
+            preview = (f"Assalam o Alaikum {params[0]}! Women Comforts se order karne ka shukriya. "
+                       f"Aap ka order {params[1]}, total Rs {params[2]}. Order confirm karne ke liye Yes dabayein. [Yes] [No]")
+            o.confirm_sent_at = utcnow()
+            try:
+                send_template_to(c, CONFIRM_TEMPLATE, CONFIRM_LANG, params, preview)
+                if not c.label:
+                    c.label = "Pending"
+                confirmed += 1
+            except Exception as e:
+                o.confirm_error = str(e)[:300]
+                errors.append(f"{o.name}: {str(e)[:120]}")
+        if saved % 200 == 0:
+            db.session.commit()
+    db.session.commit()
+    return jsonify({"saved": saved, "confirmed": confirmed, "skipped": skipped, "errors": errors[:10]})
+
+
+@app.route("/open")
+@login_required
+def open_chat():
+    """Link from ParcelPilot: /open?phone=03xx&name=Ayesha&order=%231234 opens (or creates) the chat."""
+    num = normalize_pk(request.args.get("phone"))
+    if not num:
+        flash("Is order par phone number theek nahi")
+        return redirect(url_for("inbox"))
+    c = get_or_create_contact(num)
+    if not c.profile_name and request.args.get("name"):
+        c.profile_name = request.args["name"][:200]
+    db.session.commit()
+    return redirect(url_for("inbox", c=c.id))
 
 
 @app.route("/api/quick-replies")

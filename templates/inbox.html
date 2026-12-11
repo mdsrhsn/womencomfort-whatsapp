@@ -104,6 +104,7 @@
       <button class="tab" data-f="mine">Mine</button>
       <button class="tab" data-f="unassigned">Unassigned</button>
       <button class="tab" data-f="archived">Archived</button>
+      <button class="tab" data-f="customers" title="Shopify order wale customers">Customers</button>
       <select id="labelFilter"><option value="">All labels</option>{% for l in labels %}<option>{{ l }}</option>{% endfor %}</select>
     </div>
     <div class="list" id="list"></div>
@@ -124,6 +125,7 @@
         <button id="cArch" onclick="toggleArchive()">Archive</button>
         <button onclick="markUnread()">Unread</button>
       </div>
+      <div id="orders" style="display:none;padding:6px 14px;background:#eef6ff;border-bottom:1px solid #d6e6f7;font-size:13px;color:#1f3b57"></div>
       <div class="notes" id="notes"><textarea id="cNotes" placeholder="Is customer ke baare mein note (order no, address, etc.)"></textarea></div>
       <div class="msgs" id="msgs"></div>
       <div class="replybar" id="replybar"></div>
@@ -216,7 +218,7 @@ async function loadContacts() {
         <div class="r2"><span class="pv">${esc(c.last_preview)}</span>${c.unread ? `<span class="ub">${c.unread}</span>` : ""}</div>
         <div class="chips">${c.label ? `<span class="chip lab">${esc(c.label)}</span>` : ""}${c.assigned_name ? `<span class="chip">${esc(c.assigned_name)}</span>` : ""}${c.window_open ? "" : '<span class="chip">window band</span>'}</div>
       </div>
-    </div>`).join("") || '<div style="padding:20px;color:#667781">Koi chat nahi</div>';
+    </div>`).join("") || (filter === "customers" ? '<div style="padding:20px;color:#667781">Abhi koi customer import nahi hua</div>' : '<div style="padding:20px;color:#667781">Koi chat nahi</div>');
 }
 
 // ---------- chat ----------
@@ -242,6 +244,9 @@ async function loadMessages(scroll) {
   if (document.activeElement !== $("cLabel")) $("cLabel").value = c.label || "";
   if (document.activeElement !== $("cNotes")) $("cNotes").value = c.notes || "";
   $("cArch").textContent = c.archived ? "Unarchive" : "Archive";
+  const ob = $("orders"), os = d.orders || [];
+  ob.style.display = os.length ? "block" : "none";
+  ob.innerHTML = os.map(o => `🛍 <b>${esc(o.name)}</b> · Rs ${Math.round(o.total || 0).toLocaleString()} · ${o.at ? new Date(o.at).toLocaleDateString([], {day: "2-digit", month: "short", year: "2-digit"}) : ""}${o.city ? " · " + esc(o.city) : ""}${o.cancelled ? " · cancelled" : (o.status ? " · " + esc(o.status) : "")}${o.confirm_sent ? " · confirm msg gaya" : ""}<div style="color:#5b7287;font-size:12px">${esc(o.products || "")}</div>`).join("");
   const w = $("cWin");
   if (c.window_open) { const left = Math.max(0, (new Date(c.window_closes_at) - new Date()) / 3600000); w.className = "win open"; w.textContent = "Window open · " + left.toFixed(1) + "h"; }
   else { w.className = "win closed"; w.textContent = "Window band"; }
@@ -427,6 +432,7 @@ let qTimer; $("q").addEventListener("input", () => { clearTimeout(qTimer); qTime
 $("labelFilter").addEventListener("change", loadContacts);
 window.addEventListener("focus", () => { loadMessages(); loadContacts(); });
 updNotifBtn(); loadContacts(); loadQuick();
+{ const pc = new URLSearchParams(location.search).get("c"); if (pc) { openChat(parseInt(pc, 10)); history.replaceState(null, "", "/"); } }
 setInterval(loadContacts, 4000);
 setInterval(() => loadMessages(false), 3000);
 {% endraw %}</script>
