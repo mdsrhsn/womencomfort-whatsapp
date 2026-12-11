@@ -1043,6 +1043,23 @@ DEFAULT_TEMPLATES = [
              "text": "Assalam o Alaikum! Women Comforts ki taraf se aap se rabta kar rahe hain. Baat karne ke liye is message ka jawab de dein."},
         ],
     },
+    {
+        "name": "parcel_issue",
+        "language": "en",
+        "category": "UTILITY",
+        "components": [
+            {"type": "BODY",
+             "text": ("Women Comforts parcel alert.\n"
+                      "Masla: {{1}}\n"
+                      "Order number: {{2}}\n"
+                      "Tracking number: {{3}}\n"
+                      "Customer: {{4}}, phone {{5}}\n"
+                      "Address: {{6}}, {{7}}\n"
+                      "Meharbani kar ke is parcel ko check karein, customer se rabta karein aur hamein update dein. Shukriya."),
+             "example": {"body_text": [["Delivery attempt failed", "#1234", "21120001234567", "Ayesha Khan",
+                                        "03001234567", "House 12, Street 4, Gulberg", "Lahore"]]}},
+        ],
+    },
 ]
 
 
