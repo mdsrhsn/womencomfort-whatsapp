@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{ brand }} Inbox - Settings</title>
+<style>
+  body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:#f0f2f5;color:#111b21}
+  .wrap{max-width:900px;margin:0 auto;padding:24px}
+  a{color:#008069}
+  .card{background:#fff;border-radius:10px;padding:18px 20px;margin-bottom:18px;box-shadow:0 1px 3px rgba(0,0,0,.06)}
+  h1{font-size:22px} h2{font-size:17px;margin:0 0 12px}
+  table{width:100%;border-collapse:collapse;font-size:14px}
+  td,th{padding:8px 6px;border-bottom:1px solid #eef0f1;text-align:left;vertical-align:top}
+  input,textarea,select{padding:8px 10px;border:1px solid #d1d7db;border-radius:6px;font-size:14px;font-family:inherit}
+  button{padding:8px 14px;border:0;border-radius:6px;background:#00a884;color:#fff;cursor:pointer;font-size:14px}
+  button.grey{background:#8696a0}
+  .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+  .flash{background:#e7f8f3;padding:8px 12px;border-radius:6px;margin-bottom:12px}
+  .bad{color:#b42318} .good{color:#008069}
+  pre{white-space:pre-wrap;word-break:break-all;font-size:11px;max-height:80px;overflow:auto;margin:0;color:#667781}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <p><a href="/">&larr; Inbox par wapas</a></p>
+  <h1>Settings</h1>
+  {% with msgs = get_flashed_messages() %}{% for m in msgs %}<div class="flash">{{ m }}</div>{% endfor %}{% endwith %}
+
+  <div class="card">
+    <h2>Team users</h2>
+    <table>
+      <tr><th>Name</th><th>Username</th><th>Role</th><th>Status</th><th></th></tr>
+      {% for u in users %}
+      <tr>
+        <td>{{ u.name }}</td><td>{{ u.username }}</td>
+        <td>{{ 'Admin' if u.is_admin else 'Staff' }}</td>
+        <td>{{ 'Active' if u.active else 'Off' }}</td>
+        <td>
+          {% if u.id != user.id %}
+          <form method="post" class="row" style="display:inline-flex">
+            <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+            <input type="hidden" name="user_id" value="{{ u.id }}">
+            <button name="action" value="toggle" class="grey">{{ 'Band karein' if u.active else 'Chalu karein' }}</button>
+          </form>
+          <form method="post" class="row" style="display:inline-flex;margin-top:6px">
+            <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+            <input type="hidden" name="user_id" value="{{ u.id }}">
+            <input name="password" type="password" placeholder="Naya password" minlength="6" style="width:140px">
+            <button name="action" value="reset" class="grey">Reset</button>
+          </form>
+          {% endif %}
+        </td>
+      </tr>
+      {% endfor %}
+    </table>
+    <h2 style="margin-top:18px">Naya user</h2>
+    <form method="post" class="row">
+      <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+      <input name="name" placeholder="Naam" required>
+      <input name="username" placeholder="Username" required>
+      <input name="password" type="password" placeholder="Password (6+)" minlength="6" required>
+      <label><input type="checkbox" name="is_admin"> Admin</label>
+      <button name="action" value="add">Add user</button>
+    </form>
+  </div>
+
+  <div class="card">
+    <h2>Quick replies</h2>
+    <table>
+      {% for q in quick %}
+      <tr><td style="width:180px"><b>{{ q.title }}</b></td><td>{{ q.body }}</td>
+        <td style="width:70px"><form method="post"><input type="hidden" name="csrf" value="{{ csrf_token() }}"><input type="hidden" name="qr_id" value="{{ q.id }}"><button name="action" value="qr_del" class="grey">Delete</button></form></td></tr>
+      {% else %}
+      <tr><td>Abhi koi quick reply nahi.</td></tr>
+      {% endfor %}
+    </table>
+    <form method="post" class="row" style="margin-top:12px;align-items:flex-start">
+      <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+      <input name="title" placeholder="Title (e.g. Price)" required style="width:160px">
+      <textarea name="body" placeholder="Message text" required rows="2" style="flex:1;min-width:260px"></textarea>
+      <button name="action" value="qr_add">Add</button>
+    </form>
+  </div>
+
+  <div class="card">
+    <h2>Webhook (last 10)</h2>
+    <p style="font-size:13px;color:#667781;margin-top:0">Forward copies: {{ forward }} URL(s)</p>
+    <table>
+      {% for l in logs %}
+      <tr><td style="width:150px">{{ l.created_at.strftime('%Y-%m-%d %H:%M') }} UTC</td>
+        <td class="{{ 'good' if l.ok else 'bad' }}" style="width:120px">{{ l.note }}</td>
+        <td><pre>{{ (l.payload or '')[:400] }}</pre></td></tr>
+      {% else %}
+      <tr><td>Abhi tak koi webhook nahi aaya.</td></tr>
+      {% endfor %}
+    </table>
+  </div>
+</div>
+</body>
+</html>
