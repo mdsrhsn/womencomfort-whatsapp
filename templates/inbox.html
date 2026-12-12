@@ -262,9 +262,10 @@ async function loadMessages(scroll) {
   const w = $("cWin");
   if (c.window_open) { const left = Math.max(0, (new Date(c.window_closes_at) - new Date()) / 3600000); w.className = "win open"; w.textContent = "Window open · " + left.toFixed(1) + "h"; }
   else { w.className = "win closed"; w.textContent = "Window band"; }
-  $("comp").style.display = c.window_open ? "flex" : "none";
-  $("tplbox").style.display = c.window_open ? "none" : "block";
-  if (!c.window_open && !templates.length) loadTemplates();
+  $("comp").style.display = c.window_open && !c.is_alerts ? "flex" : "none";
+  $("tplbox").style.display = c.window_open || c.is_alerts ? "none" : "block";
+  if (c.is_alerts) { w.className = "win open"; w.textContent = "Copy kar ke group mein bhejein"; }
+  if (!c.window_open && !c.is_alerts && !templates.length) loadTemplates();
   const html = renderMessages(d.messages);
   if (html !== lastRender) {
     const box = $("msgs");
@@ -272,6 +273,13 @@ async function loadMessages(scroll) {
     box.innerHTML = html; lastRender = html;
     if (scroll || nearBottom) box.scrollTop = box.scrollHeight;
   }
+}
+const msgText = {};
+async function copyMsg(id, btn) {
+  const t = msgText[id] || "";
+  try { await navigator.clipboard.writeText(t); }
+  catch (e) { const ta = document.createElement("textarea"); ta.value = t; document.body.appendChild(ta); ta.select(); document.execCommand("copy"); ta.remove(); }
+  btn.textContent = "✓ Copied"; setTimeout(() => { btn.textContent = "📋 Copy"; }, 2000);
 }
 function renderMessages(msgs) {
   let out = "", lastDay = "";
@@ -294,7 +302,9 @@ function renderMessages(msgs) {
     }
     const by = m.direction === "out" && m.sent_by ? `<div class="by">${esc(m.sent_by)}</div>` : "";
     const tpl = m.type === "template" ? '<div class="by">Template</div>' : "";
-    const rep = m.wamid ? `<span class="rep" onclick="setReply('${esc(m.wamid)}', this)">Reply</span>` : "";
+    const rep = m.type === "alert" ? `<button class="linkbtn" style="color:#008069;font-weight:600;margin-right:8px" onclick="copyMsg(${m.id}, this)">📋 Copy</button>` :
+                m.wamid ? `<span class="rep" onclick="setReply('${esc(m.wamid)}', this)">Reply</span>` : "";
+    msgText[m.id] = m.body || "";
     out += `<div class="row"><div class="b ${m.direction === "in" ? "in" : "out"}" data-body="${esc((m.body || "").slice(0, 80))}">${by}${tpl}${media}${m.body ? linkify(m.body) : ""}
       ${m.error ? `<div class="err">${esc(m.error)}</div>` : ""}
       <div class="ft">${rep}${d.toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"})}${tick}</div></div></div>`;

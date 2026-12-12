@@ -144,6 +144,7 @@ class ShopOrder(db.Model):
 
 
 RETURN_STAGES = ("returned", "out_for_return", "return_transit")
+ALERTS_WA_ID = "alerts"
 
 
 def order_is_return(o):
@@ -814,7 +815,7 @@ def contact_json(c, users_by_id):
         "last_message_at": c.last_message_at.isoformat() + "Z" if c.last_message_at else None,
         "last_preview": c.last_preview or "", "window_open": window_open(c),
         "window_closes_at": (c.last_inbound_at + timedelta(hours=24)).isoformat() + "Z" if c.last_inbound_at else None,
-        "notes": c.notes or "", "archived": bool(c.archived),
+        "notes": c.notes or "", "archived": bool(c.archived), "is_alerts": c.wa_id == ALERTS_WA_ID,
     }
 
 
@@ -1059,6 +1060,8 @@ def api_templates():
 def api_send_template(cid):
     check_csrf()
     c = db.session.get(Contact, cid) or abort(404)
+    if c.wa_id == ALERTS_WA_ID:
+        return jsonify({"error": "Yeh alerts ki chat hai, yahan se message nahi jata"}), 400
     users_by_id = {u.id: u for u in User.query.all()}
     data = request.get_json(force=True) or {}
     name, lang = data.get("name"), data.get("language", "en")
@@ -1158,6 +1161,35 @@ def api_ext_orders():
             db.session.commit()
     db.session.commit()
     return jsonify({"saved": saved, "confirmed": confirmed, "skipped": skipped, "errors": errors[:10]})
+
+
+@app.route("/api/ext/alerts", methods=["POST"])
+def api_ext_alerts():
+    """ParcelPilot posts the day's parcel problems; they land in a 'Parcel Alerts' chat to copy into groups.
+    Nothing is sent on WhatsApp, so it costs nothing."""
+    key = request.headers.get("X-Api-Key", "")
+    if not INBOX_API_KEY or not hmac.compare_digest(key, INBOX_API_KEY):
+        return jsonify({"error": "bad key"}), 401
+    data = request.get_json(force=True) or {}
+    text = (data.get("text") or "").strip()
+    if not text:
+        return jsonify({"error": "empty"}), 400
+    c = Contact.query.filter_by(wa_id=ALERTS_WA_ID).first()
+    if not c:
+        c = Contact(wa_id=ALERTS_WA_ID, custom_name="📦 Parcel Alerts", has_chat=True)
+        db.session.add(c)
+        db.session.flush()
+    now_ = utcnow()
+    m = Message(contact_id=c.id, direction="in", msg_type="alert", body=text[:60000], status="received", created_at=now_)
+    db.session.add(m)
+    c.has_chat = True
+    c.archived = False
+    c.unread = (c.unread or 0) + 1
+    c.last_message_at = now_
+    c.last_preview = (data.get("title") or text.split("\n", 1)[0])[:300]
+    db.session.commit()
+    threading.Thread(target=send_push_all, args=("📦 Parcel Alerts", c.last_preview, f"/?c={c.id}"), daemon=True).start()
+    return jsonify({"ok": True, "contact_id": c.id})
 
 
 @app.route("/open")
