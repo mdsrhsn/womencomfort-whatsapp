@@ -285,6 +285,8 @@ def init_db():
                 db.session.add(User(username=username, name=os.environ.get("ADMIN_NAME", "Admin"),
                                     password_hash=generate_password_hash(password), is_admin=True))
                 db.session.commit()
+        db.session.remove()
+        db.engine.dispose()   # do not share DB connections with gunicorn workers
 
 
 # ---------------------------------------------------------------------------
