@@ -135,6 +135,33 @@ class ShopOrder(db.Model):
     cancelled = db.Column(db.Boolean, default=False)
     confirm_sent_at = db.Column(db.DateTime)
     confirm_error = db.Column(db.String(300))
+    stage = db.Column(db.String(30))
+    tracking = db.Column(db.String(40))
+    courier = db.Column(db.String(40))
+    attempt = db.Column(db.String(80))
+    is_return = db.Column(db.Boolean, default=False)
+    status_at = db.Column(db.DateTime)
+
+
+RETURN_STAGES = ("returned", "out_for_return", "return_transit")
+
+
+def order_is_return(o):
+    return bool(o.is_return) or (o.stage or "") in RETURN_STAGES
+
+
+def return_stats(orders):
+    """orders, delivered, returned, cancelled, risk ('high' / 'some' / '') for one customer."""
+    n = len(orders)
+    ret = sum(1 for o in orders if order_is_return(o))
+    dlv = sum(1 for o in orders if (o.stage or "") == "delivered")
+    cnc = sum(1 for o in orders if o.cancelled or (o.stage or "") == "cancelled")
+    risk = ""
+    if ret >= 2 or (ret and ret >= dlv):
+        risk = "high"
+    elif ret:
+        risk = "some"
+    return {"orders": n, "delivered": dlv, "returned": ret, "cancelled": cnc, "risk": risk}
 
 
 class OrderReply(db.Model):
@@ -142,6 +169,15 @@ class OrderReply(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     order_id = db.Column(db.Integer, unique=True, index=True)
     answer = db.Column(db.String(10))
+    created_at = db.Column(db.DateTime, default=utcnow)
+
+
+class PushSub(db.Model):
+    __tablename__ = "push_subs"
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, index=True)
+    endpoint = db.Column(db.Text, unique=True)
+    data = db.Column(db.Text)
     created_at = db.Column(db.DateTime, default=utcnow)
 
 
@@ -167,9 +203,71 @@ class WebhookLog(db.Model):
     payload = db.Column(db.Text)
 
 
+def ensure_vapid():
+    """Web push keys, made once and kept in the database."""
+    if db.session.get(AppSetting, "vapid_private"):
+        return
+    try:
+        import base64
+        from cryptography.hazmat.primitives import serialization
+        from py_vapid import Vapid
+        v = Vapid()
+        v.generate_keys()
+        priv = v.private_pem().decode()
+        pub = v.public_key.public_bytes(serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
+        db.session.add(AppSetting(key="vapid_private", value=priv))
+        db.session.add(AppSetting(key="vapid_public", value=base64.urlsafe_b64encode(pub).decode().rstrip("=")))
+        db.session.commit()
+    except Exception as e:
+        db.session.rollback()
+        print("[push] vapid setup failed:", e, flush=True)
+
+
+def send_push_all(title, body, url="/"):
+    """Phone / desktop notification to every subscribed device (runs in a thread)."""
+    with app.app_context():
+        priv = db.session.get(AppSetting, "vapid_private")
+        if not priv:
+            return
+        try:
+            from py_vapid import Vapid
+            from pywebpush import webpush, WebPushException
+            vapid = Vapid.from_pem(priv.value.encode())
+        except Exception as e:
+            print("[push] lib error:", e, flush=True)
+            return
+        payload = json.dumps({"title": title, "body": body[:180], "url": url})
+        for sub in PushSub.query.all():
+            try:
+                webpush(json.loads(sub.data), payload, vapid_private_key=vapid,
+                        vapid_claims={"sub": "mailto:noreply@ecomlinkstudio.com"}, ttl=3600)
+            except WebPushException as e:
+                code = getattr(getattr(e, "response", None), "status_code", None)
+                if code in (404, 410):
+                    db.session.delete(sub)
+            except Exception as e:
+                print("[push] send error:", str(e)[:200], flush=True)
+        db.session.commit()
+
+
+def migrate_columns():
+    cols = [("shop_orders", "stage", "VARCHAR(30)"), ("shop_orders", "tracking", "VARCHAR(40)"),
+            ("shop_orders", "courier", "VARCHAR(40)"), ("shop_orders", "attempt", "VARCHAR(80)"),
+            ("shop_orders", "is_return", "BOOLEAN DEFAULT FALSE"), ("shop_orders", "status_at", "TIMESTAMP")]
+    pg = db.engine.dialect.name == "postgresql"
+    for table, col, typ in cols:
+        try:
+            with db.engine.begin() as conn:
+                conn.exec_driver_sql(f"ALTER TABLE {table} ADD COLUMN {'IF NOT EXISTS ' if pg else ''}{col} {typ}")
+        except Exception:
+            pass
+
+
 def init_db():
     with app.app_context():
         db.create_all()
+        migrate_columns()
+        ensure_vapid()
         pw = os.environ.get("ADMIN_PASSWORD")
         admin = User.query.filter(func.lower(User.username) == os.environ.get("ADMIN_USERNAME", "admin").lower()).first()
         if pw and admin:
@@ -407,6 +505,9 @@ def auto_reply_order(c, answer):
                                status="failed", error=str(e)[:500], created_at=utcnow() + timedelta(seconds=1)))
 
 
+PENDING_PUSH = []
+
+
 def handle_webhook(data):
     for entry in data.get("entry", []):
         for change in entry.get("changes", []):
@@ -437,6 +538,7 @@ def handle_webhook(data):
                     if answer in ("yes", "no"):
                         auto_reply_order(c, answer)
                 c.unread = (c.unread or 0) + 1
+                PENDING_PUSH.append((c.display_name, preview_for(m), c.id))
                 c.last_message_at = ts
                 c.last_inbound_at = ts
                 c.last_preview = preview_for(m)
@@ -518,9 +620,13 @@ def webhook_receive():
             return Response("bad signature", status=403)
     try:
         data = json.loads(raw or b"{}")
+        del PENDING_PUSH[:]
         handle_webhook(data)
         db.session.add(WebhookLog(ok=True, note="ok", payload=raw.decode("utf-8", "ignore")[:5000]))
         db.session.commit()
+        for name, prev, cid in list(PENDING_PUSH)[:5]:
+            threading.Thread(target=send_push_all, args=(name, prev, f"/?c={cid}"), daemon=True).start()
+        del PENDING_PUSH[:]
     except Exception as e:  # never make Meta retry forever on our bug
         db.session.rollback()
         db.session.add(WebhookLog(ok=False, note=str(e)[:300], payload=raw.decode("utf-8", "ignore")[:5000]))
@@ -628,6 +734,67 @@ def change_password():
     return redirect(url_for("inbox"))
 
 
+@app.route("/manifest.webmanifest")
+def manifest():
+    data = {"name": f"{BRAND_NAME} Inbox", "short_name": "WC Inbox", "start_url": "/", "scope": "/",
+            "display": "standalone", "background_color": "#ffffff", "theme_color": "#00a884",
+            "icons": [{"src": "/static/icon-192.png", "sizes": "192x192", "type": "image/png"},
+                      {"src": "/static/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable"}]}
+    return Response(json.dumps(data), mimetype="application/manifest+json")
+
+
+SW_JS = """
+self.addEventListener('install', e => self.skipWaiting());
+self.addEventListener('activate', e => e.waitUntil(self.clients.claim()));
+self.addEventListener('fetch', () => {});
+self.addEventListener('push', e => {
+  let d = {}; try { d = e.data.json(); } catch (x) { d = {title: 'WhatsApp', body: e.data ? e.data.text() : ''}; }
+  e.waitUntil(self.registration.showNotification(d.title || 'New message', {
+    body: d.body || '', icon: '/static/icon-192.png', badge: '/static/icon-192.png', data: {url: d.url || '/'}, tag: d.url || 'wc'}));
+});
+self.addEventListener('notificationclick', e => {
+  e.notification.close();
+  const url = (e.notification.data && e.notification.data.url) || '/';
+  e.waitUntil(clients.matchAll({type: 'window', includeUncontrolled: true}).then(list => {
+    for (const c of list) { if ('focus' in c) { c.navigate(url); return c.focus(); } }
+    return clients.openWindow(url);
+  }));
+});
+"""
+
+
+@app.route("/sw.js")
+def service_worker():
+    r = Response(SW_JS, mimetype="application/javascript")
+    r.headers["Cache-Control"] = "no-cache"
+    return r
+
+
+@app.route("/api/push/key")
+@login_required
+def push_key():
+    row = db.session.get(AppSetting, "vapid_public")
+    return jsonify({"key": row.value if row else None})
+
+
+@app.route("/api/push/subscribe", methods=["POST"])
+@login_required
+def push_subscribe():
+    check_csrf()
+    sub = request.get_json(force=True) or {}
+    ep = sub.get("endpoint")
+    if not ep:
+        return jsonify({"error": "no endpoint"}), 400
+    row = PushSub.query.filter_by(endpoint=ep).first() or PushSub(endpoint=ep)
+    row.user_id = request.user.id
+    row.data = json.dumps(sub)
+    db.session.add(row)
+    db.session.commit()
+    threading.Thread(target=send_push_all, args=("Notifications on", "Is device par naye WhatsApp messages ka alert aayega.", "/"),
+                     daemon=True).start()
+    return jsonify({"ok": True})
+
+
 @app.route("/health")
 def health():
     return jsonify({"ok": True})
@@ -699,7 +866,17 @@ def api_contacts():
         q = q.order_by(Contact.last_message_at.desc().nullslast(), Contact.id.desc()).limit(300)
     else:
         q = q.filter(Contact.last_message_at.isnot(None)).order_by(Contact.last_message_at.desc()).limit(300)
-    contacts = [contact_json(c, users_by_id) for c in q.all()]
+    rows = q.all()
+    by_contact = {}
+    if rows:
+        for o in ShopOrder.query.filter(ShopOrder.contact_id.in_([c.id for c in rows])).all():
+            by_contact.setdefault(o.contact_id, []).append(o)
+    contacts = []
+    for c in rows:
+        d = contact_json(c, users_by_id)
+        st = return_stats(by_contact.get(c.id, []))
+        d["orders"], d["returned"], d["risk"] = st["orders"], st["returned"], st["risk"]
+        contacts.append(d)
     total_unread = db.session.query(func.coalesce(func.sum(Contact.unread), 0)).scalar() or 0
     last_in = db.session.query(func.max(Message.id)).filter(Message.direction == "in").scalar() or 0
     return jsonify({"contacts": contacts, "total_unread": int(total_unread), "last_in_id": last_in})
@@ -722,12 +899,16 @@ def api_messages(cid):
         db.session.commit()
         if last_in and last_in.wamid and WA_TOKEN and os.environ.get("SEND_READ_RECEIPTS", "1") == "1":
             threading.Thread(target=wa_mark_read, args=(last_in.wamid,), daemon=True).start()
-    orders = ShopOrder.query.filter_by(contact_id=cid).order_by(ShopOrder.created_at.desc()).limit(5).all()
+    all_orders = ShopOrder.query.filter_by(contact_id=cid).order_by(ShopOrder.created_at.desc()).all()
     return jsonify({"contact": contact_json(c, users_by_id),
+                    "stats": return_stats(all_orders),
                     "orders": [{"name": o.name, "total": o.total, "city": o.city, "products": o.products,
-                                "status": o.status, "cancelled": bool(o.cancelled),
+                                "status": o.status, "cancelled": bool(o.cancelled), "stage": o.stage,
+                                "tracking": o.tracking, "courier": o.courier, "attempt": o.attempt,
+                                "is_return": order_is_return(o),
                                 "confirm_sent": bool(o.confirm_sent_at),
-                                "at": o.created_at.isoformat() + "Z" if o.created_at else None} for o in orders],
+                                "at": o.created_at.isoformat() + "Z" if o.created_at else None}
+                               for o in all_orders[:5]],
                     "messages": [message_json(m, users_by_id) for m in msgs]})
 
 
@@ -944,6 +1125,13 @@ def api_ext_orders():
         o.products = (row.get("products") or "")[:2000]
         o.status = (row.get("status") or "")[:60]
         o.cancelled = bool(row.get("cancelled"))
+        if "stage" in row:
+            o.stage = (row.get("stage") or "")[:30]
+            o.tracking = (row.get("tracking") or "")[:40]
+            o.courier = (row.get("courier") or "")[:40]
+            o.attempt = (row.get("attempt") or "")[:80]
+            o.is_return = bool(row.get("is_return"))
+            o.status_at = utcnow()
         try:
             ca = datetime.fromisoformat(str(row.get("created_at")).replace("Z", "+00:00")) if row.get("created_at") else None
             o.created_at = ca.astimezone(timezone.utc).replace(tzinfo=None) if ca and ca.tzinfo else ca

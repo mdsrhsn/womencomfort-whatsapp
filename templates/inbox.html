@@ -2,8 +2,15 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>{{ brand }} Inbox</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<meta name="theme-color" content="#00a884">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="WC Inbox">
+<link rel="apple-touch-icon" href="/static/icon-192.png">
+<link rel="icon" href="/static/icon-192.png">
 <style>
   *{box-sizing:border-box}
   body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:#d1d7db;color:#111b21;height:100vh;overflow:hidden}
@@ -92,6 +99,7 @@
       <div class="title">{{ brand }} <span id="totalUnread" class="badge" style="display:none"></span></div>
       <button class="linkbtn" onclick="openModal('newChat')" title="Naya chat">+ Chat</button>
       {% if user.is_admin %}<a href="/users">Settings</a>{% endif %}
+      <button class="linkbtn" id="pushBtn" onclick="enablePush()" title="Phone / desktop par naye message ka alert">🔔 Alerts</button>
       <button class="linkbtn" onclick="openModal('pwModal')">Password</button>
       <a href="/logout">Logout</a>
     </div>
@@ -112,7 +120,7 @@
 
   <div class="main" id="main">
     <div class="empty" id="empty"><div style="font-size:20px">{{ brand }} WhatsApp Inbox</div><div>Left side se chat kholein</div>
-      <button class="linkbtn" id="notifBtn" onclick="askNotif()" style="color:#008069">Desktop alerts on karein</button></div>
+      <button class="linkbtn" id="notifBtn" onclick="askNotif()" style="color:#008069">Phone / desktop alerts on karein</button></div>
     <div id="chat" style="display:none;flex-direction:column;height:100%">
       <div class="chead">
         <button class="iconbtn back" onclick="closeChat()">&larr;</button>
@@ -216,7 +224,7 @@ async function loadContacts() {
       <div class="meta">
         <div class="r1"><span class="nm">${esc(c.name)}</span><span class="tm">${fmtTime(c.last_message_at)}</span></div>
         <div class="r2"><span class="pv">${esc(c.last_preview)}</span>${c.unread ? `<span class="ub">${c.unread}</span>` : ""}</div>
-        <div class="chips">${c.label ? `<span class="chip lab">${esc(c.label)}</span>` : ""}${c.assigned_name ? `<span class="chip">${esc(c.assigned_name)}</span>` : ""}${c.window_open ? "" : '<span class="chip">window band</span>'}</div>
+        <div class="chips">${c.label ? `<span class="chip lab">${esc(c.label)}</span>` : ""}${c.assigned_name ? `<span class="chip">${esc(c.assigned_name)}</span>` : ""}${c.risk === "high" ? '<span class="chip" style="background:#fee4e2;color:#b42318">⚠ return</span>' : ""}${c.window_open ? "" : '<span class="chip">window band</span>'}</div>
       </div>
     </div>`).join("") || (filter === "customers" ? '<div style="padding:20px;color:#667781">Abhi koi customer import nahi hua</div>' : '<div style="padding:20px;color:#667781">Koi chat nahi</div>');
 }
@@ -244,9 +252,13 @@ async function loadMessages(scroll) {
   if (document.activeElement !== $("cLabel")) $("cLabel").value = c.label || "";
   if (document.activeElement !== $("cNotes")) $("cNotes").value = c.notes || "";
   $("cArch").textContent = c.archived ? "Unarchive" : "Archive";
-  const ob = $("orders"), os = d.orders || [];
+  const ob = $("orders"), os = d.orders || [], st = d.stats || {};
   ob.style.display = os.length ? "block" : "none";
-  ob.innerHTML = os.map(o => `🛍 <b>${esc(o.name)}</b> · Rs ${Math.round(o.total || 0).toLocaleString()} · ${o.at ? new Date(o.at).toLocaleDateString([], {day: "2-digit", month: "short", year: "2-digit"}) : ""}${o.city ? " · " + esc(o.city) : ""}${o.cancelled ? " · cancelled" : (o.status ? " · " + esc(o.status) : "")}${o.confirm_sent ? " · confirm msg gaya" : ""}<div style="color:#5b7287;font-size:12px">${esc(o.products || "")}</div>`).join("");
+  const riskTxt = st.risk === "high" ? `<span style="background:#d92d20;color:#fff;border-radius:10px;padding:1px 8px;font-weight:600">⚠ Zyada return wala customer</span> ` :
+                  st.risk === "some" ? `<span style="background:#f79009;color:#fff;border-radius:10px;padding:1px 8px">Pehle 1 return</span> ` : "";
+  const sumTxt = st.orders ? `<div style="margin-bottom:4px">${riskTxt}<b>${st.orders}</b> order · <span style="color:#067647">${st.delivered} delivered</span> · <span style="color:#d92d20">${st.returned} return</span>${st.cancelled ? " · " + st.cancelled + " cancel" : ""}</div>` : "";
+  const stageColor = o => o.is_return ? "#d92d20" : o.stage === "delivered" ? "#067647" : o.stage === "attempted" ? "#b54708" : "#1f3b57";
+  ob.innerHTML = sumTxt + os.map(o => `<div style="margin-top:3px">🛍 <b>${esc(o.name)}</b> · Rs ${Math.round(o.total || 0).toLocaleString()} · ${o.at ? new Date(o.at).toLocaleDateString([], {day: "2-digit", month: "short", year: "2-digit"}) : ""}${o.city ? " · " + esc(o.city) : ""} · <b style="color:${stageColor(o)}">${esc(o.cancelled ? "Cancelled" : (o.status || "Not fulfilled"))}</b>${o.attempt ? " (" + esc(o.attempt) + ")" : ""}${o.tracking ? ` · ${esc(o.courier || "")} <span style="user-select:all">${esc(o.tracking)}</span>` : ""}${o.confirm_sent ? " · confirm msg gaya" : ""}<div style="color:#5b7287;font-size:12px">${esc(o.products || "")}</div></div>`).join("");
   const w = $("cWin");
   if (c.window_open) { const left = Math.max(0, (new Date(c.window_closes_at) - new Date()) / 3600000); w.className = "win open"; w.textContent = "Window open · " + left.toFixed(1) + "h"; }
   else { w.className = "win closed"; w.textContent = "Window band"; }
@@ -415,8 +427,34 @@ function openModal(id) { $(id).style.display = "flex"; }
 function closeModal(id) { $(id).style.display = "none"; }
 
 // ---------- notifications ----------
-function askNotif() { if ("Notification" in window) Notification.requestPermission().then(updNotifBtn); }
-function updNotifBtn() { if ("Notification" in window && Notification.permission === "granted") $("notifBtn").style.display = "none"; }
+function askNotif() { enablePush(); }
+function b64ToBytes(b) { const p = "=".repeat((4 - b.length % 4) % 4), r = atob((b + p).replace(/-/g, "+").replace(/_/g, "/")); return Uint8Array.from([...r].map(ch => ch.charCodeAt(0))); }
+async function enablePush() {
+  const ios = /iphone|ipad|ipod/i.test(navigator.userAgent);
+  const standalone = window.matchMedia("(display-mode: standalone)").matches || navigator.standalone;
+  if (!("serviceWorker" in navigator) || !("PushManager" in window)) {
+    if (ios && !standalone) { alert("iPhone par: Safari mein Share button dabayein → 'Add to Home Screen'. Phir home screen wali WC Inbox app khol kar dobara 🔔 Alerts dabayein."); return; }
+    if ("Notification" in window) { Notification.requestPermission().then(updNotifBtn); } else { alert("Is browser mein alerts nahi chal sakte."); }
+    return;
+  }
+  try {
+    const perm = await Notification.requestPermission();
+    if (perm !== "granted") { alert("Notifications ki ijazat nahi mili. Browser settings mein allow karein."); return; }
+    const reg = await navigator.serviceWorker.register("/sw.js");
+    await navigator.serviceWorker.ready;
+    const k = await api("/api/push/key");
+    if (!k || !k.key) { alert("Server par alerts abhi set nahi."); return; }
+    let sub = await reg.pushManager.getSubscription();
+    if (!sub) sub = await reg.pushManager.subscribe({userVisibleOnly: true, applicationServerKey: b64ToBytes(k.key)});
+    await api("/api/push/subscribe", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(sub)});
+    localStorage.setItem("wcPush", "1"); updNotifBtn();
+  } catch (e) { alert("Alerts on nahi huay: " + e.message); }
+}
+function updNotifBtn() {
+  const on = "Notification" in window && Notification.permission === "granted" && localStorage.getItem("wcPush") === "1";
+  if (on) { $("notifBtn").style.display = "none"; $("pushBtn").textContent = "🔔 On"; }
+}
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
 function beep() { try { const a = new (window.AudioContext || window.webkitAudioContext)(), o = a.createOscillator(), g = a.createGain(); o.connect(g); g.connect(a.destination); o.frequency.value = 880; g.gain.value = .08; o.start(); o.stop(a.currentTime + .18); } catch (e) {} }
 function notifyNew(contacts) {
   beep();
