@@ -826,7 +826,27 @@ def message_json(m, users_by_id):
         "status": m.status, "error": m.error,
         "sent_by": users_by_id.get(m.sent_by).name if m.sent_by in users_by_id else None,
         "at": m.created_at.isoformat() + "Z" if m.created_at else None,
+        "copy": alert_copy_text(m), "excel": alert_has_rows(m),
     }
+
+
+def _alert_info(m):
+    if m.msg_type != "alert" or not m.raw:
+        return {}
+    try:
+        return json.loads(m.raw)
+    except ValueError:
+        return {}
+
+
+def alert_copy_text(m):
+    if m.msg_type != "alert":
+        return None
+    return _alert_info(m).get("copy") or m.body or ""
+
+
+def alert_has_rows(m):
+    return bool(_alert_info(m).get("rows")) if m.msg_type == "alert" else False
 
 
 @app.route("/api/contacts")
@@ -1166,13 +1186,14 @@ def api_ext_orders():
 @app.route("/api/ext/alerts", methods=["POST"])
 def api_ext_alerts():
     """ParcelPilot posts the day's parcel problems; they land in a 'Parcel Alerts' chat to copy into groups.
-    Nothing is sent on WhatsApp, so it costs nothing."""
+    A header message (Copy all, Excel) and one message per customer (own Copy). Nothing is sent on WhatsApp."""
     key = request.headers.get("X-Api-Key", "")
     if not INBOX_API_KEY or not hmac.compare_digest(key, INBOX_API_KEY):
         return jsonify({"error": "bad key"}), 401
     data = request.get_json(force=True) or {}
-    text = (data.get("text") or "").strip()
-    if not text:
+    header = (data.get("header") or data.get("text") or "").strip()
+    items = data.get("items") or []
+    if not header:
         return jsonify({"error": "empty"}), 400
     c = Contact.query.filter_by(wa_id=ALERTS_WA_ID).first()
     if not c:
@@ -1180,17 +1201,37 @@ def api_ext_alerts():
         db.session.add(c)
         db.session.flush()
     now_ = utcnow()
-    m = Message(contact_id=c.id, direction="in", msg_type="alert", body=text[:60000], status="received", created_at=now_,
-                raw=json.dumps({"title": data.get("title"), "rows": data.get("rows") or []})[:2000000])
-    db.session.add(m)
+    all_copy = "\n\n".join([header] + [(it.get("text") or "").strip() for it in items if it.get("text")])
+    db.session.add(Message(contact_id=c.id, direction="in", msg_type="alert", body=header[:60000], status="received",
+                           created_at=now_, raw=json.dumps({"title": data.get("title"), "copy": all_copy,
+                                                            "rows": data.get("rows") or []})[:2000000]))
+    for n, it in enumerate(items[:150], 1):
+        txt = (it.get("text") or "").strip()
+        if txt:
+            db.session.add(Message(contact_id=c.id, direction="in", msg_type="alert", body=txt[:8000], status="received",
+                                   created_at=now_ + timedelta(milliseconds=n),
+                                   raw=json.dumps({"copy": txt, "rows": it.get("rows") or []})))
     c.has_chat = True
     c.archived = False
     c.unread = (c.unread or 0) + 1
     c.last_message_at = now_
-    c.last_preview = (data.get("title") or text.split("\n", 1)[0])[:300]
+    c.last_preview = (data.get("title") or header.split("\n", 1)[0])[:300]
     db.session.commit()
     threading.Thread(target=send_push_all, args=("📦 Parcel Alerts", c.last_preview, f"/?c={c.id}"), daemon=True).start()
     return jsonify({"ok": True, "contact_id": c.id})
+
+
+@app.route("/api/messages/<int:mid>", methods=["DELETE"])
+@login_required
+def delete_alert_message(mid):
+    """Only Parcel Alerts messages can be removed (they are notes, never sent on WhatsApp)."""
+    check_csrf()
+    m = db.session.get(Message, mid) or abort(404)
+    if m.msg_type != "alert":
+        return jsonify({"error": "Sirf alert delete ho sakta hai"}), 400
+    db.session.delete(m)
+    db.session.commit()
+    return jsonify({"ok": True})
 
 
 ALERT_COLS = [("order", "Order"), ("courier", "Courier"), ("tracking", "Tracking"), ("customer", "Customer"),
@@ -1206,10 +1247,7 @@ def alert_excel(mid):
     m = db.session.get(Message, mid) or abort(404)
     if m.msg_type != "alert":
         abort(404)
-    try:
-        info = json.loads(m.raw or "{}")
-    except ValueError:
-        info = {}
+    info = _alert_info(m)
     rows = info.get("rows") or []
     wb = Workbook()
     ws = wb.active

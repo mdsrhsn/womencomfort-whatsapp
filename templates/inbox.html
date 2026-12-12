@@ -224,7 +224,7 @@ async function loadContacts() {
       <div class="meta">
         <div class="r1"><span class="nm">${esc(c.name)}</span><span class="tm">${fmtTime(c.last_message_at)}</span></div>
         <div class="r2"><span class="pv">${esc(c.last_preview)}</span>${c.unread ? `<span class="ub">${c.unread}</span>` : ""}</div>
-        <div class="chips">${c.label ? `<span class="chip lab">${esc(c.label)}</span>` : ""}${c.assigned_name ? `<span class="chip">${esc(c.assigned_name)}</span>` : ""}${c.risk === "high" ? '<span class="chip" style="background:#fee4e2;color:#b42318">⚠ return</span>' : ""}${c.window_open ? "" : '<span class="chip">window band</span>'}</div>
+        <div class="chips">${c.label ? `<span class="chip lab">${esc(c.label)}</span>` : ""}${c.assigned_name ? `<span class="chip">${esc(c.assigned_name)}</span>` : ""}${c.risk === "high" ? '<span class="chip" style="background:#fee4e2;color:#b42318">⚠ return</span>' : ""}${c.window_open || c.is_alerts ? "" : '<span class="chip">window band</span>'}</div>
       </div>
     </div>`).join("") || (filter === "customers" ? '<div style="padding:20px;color:#667781">Abhi koi customer import nahi hua</div>' : '<div style="padding:20px;color:#667781">Koi chat nahi</div>');
 }
@@ -275,11 +275,16 @@ async function loadMessages(scroll) {
   }
 }
 const msgText = {};
+async function deleteAlert(id) {
+  if (!confirm("Yeh alert delete kar dein?")) return;
+  try { await api(`/api/messages/${id}`, {method: "DELETE"}); lastRender = ""; await loadMessages(false); }
+  catch (e) { alert(e.message); }
+}
 async function copyMsg(id, btn) {
   const t = msgText[id] || "";
   try { await navigator.clipboard.writeText(t); }
   catch (e) { const ta = document.createElement("textarea"); ta.value = t; document.body.appendChild(ta); ta.select(); document.execCommand("copy"); ta.remove(); }
-  btn.textContent = "✓ Copied"; setTimeout(() => { btn.textContent = "📋 Copy"; }, 2000);
+  const old = btn.textContent; btn.textContent = "✓ Copied"; setTimeout(() => { btn.textContent = old; }, 2000);
 }
 function renderMessages(msgs) {
   let out = "", lastDay = "";
@@ -302,10 +307,13 @@ function renderMessages(msgs) {
     }
     const by = m.direction === "out" && m.sent_by ? `<div class="by">${esc(m.sent_by)}</div>` : "";
     const tpl = m.type === "template" ? '<div class="by">Template</div>' : "";
-    const rep = m.type === "alert" ? `<button class="linkbtn" style="color:#008069;font-weight:600;margin-right:8px" onclick="copyMsg(${m.id}, this)">📋 Copy</button><a href="/alerts/${m.id}.xlsx" style="color:#008069;font-weight:600;margin-right:8px;text-decoration:none">⬇ Excel</a>` :
-                m.wamid ? `<span class="rep" onclick="setReply('${esc(m.wamid)}', this)">Reply</span>` : "";
-    msgText[m.id] = m.body || "";
-    out += `<div class="row"><div class="b ${m.direction === "in" ? "in" : "out"}" data-body="${esc((m.body || "").slice(0, 80))}">${by}${tpl}${media}${m.body ? linkify(m.body) : ""}
+    const alertBar = m.type === "alert" ? `<div style="display:flex;gap:14px;margin-bottom:6px;padding-bottom:5px;border-bottom:1px solid #e9edef">
+        <button class="linkbtn" style="color:#008069;font-weight:600" onclick="copyMsg(${m.id}, this)">📋 ${m.excel && m.copy !== m.body ? "Copy all" : "Copy"}</button>
+        ${m.excel && m.copy !== m.body ? `<a href="/alerts/${m.id}.xlsx" style="color:#008069;font-weight:600;text-decoration:none">⬇ Excel</a>` : ""}
+        <button class="linkbtn" style="color:#b42318;margin-left:auto" onclick="deleteAlert(${m.id})">🗑</button></div>` : "";
+    const rep = m.type !== "alert" && m.wamid ? `<span class="rep" onclick="setReply('${esc(m.wamid)}', this)">Reply</span>` : "";
+    msgText[m.id] = m.copy || m.body || "";
+    out += `<div class="row"><div class="b ${m.direction === "in" ? "in" : "out"}" data-body="${esc((m.body || "").slice(0, 80))}">${alertBar}${by}${tpl}${media}${m.body ? linkify(m.body) : ""}
       ${m.error ? `<div class="err">${esc(m.error)}</div>` : ""}
       <div class="ft">${rep}${d.toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"})}${tick}</div></div></div>`;
   }
