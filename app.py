@@ -1180,7 +1180,8 @@ def api_ext_alerts():
         db.session.add(c)
         db.session.flush()
     now_ = utcnow()
-    m = Message(contact_id=c.id, direction="in", msg_type="alert", body=text[:60000], status="received", created_at=now_)
+    m = Message(contact_id=c.id, direction="in", msg_type="alert", body=text[:60000], status="received", created_at=now_,
+                raw=json.dumps({"title": data.get("title"), "rows": data.get("rows") or []})[:2000000])
     db.session.add(m)
     c.has_chat = True
     c.archived = False
@@ -1190,6 +1191,50 @@ def api_ext_alerts():
     db.session.commit()
     threading.Thread(target=send_push_all, args=("📦 Parcel Alerts", c.last_preview, f"/?c={c.id}"), daemon=True).start()
     return jsonify({"ok": True, "contact_id": c.id})
+
+
+ALERT_COLS = [("order", "Order"), ("courier", "Courier"), ("tracking", "Tracking"), ("customer", "Customer"),
+              ("phone", "Phone"), ("address", "Address"), ("city", "City"), ("issue", "Masla"), ("days", "Din")]
+
+
+@app.route("/alerts/<int:mid>.xlsx")
+@login_required
+def alert_excel(mid):
+    import io
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Font, PatternFill
+    m = db.session.get(Message, mid) or abort(404)
+    if m.msg_type != "alert":
+        abort(404)
+    try:
+        info = json.loads(m.raw or "{}")
+    except ValueError:
+        info = {}
+    rows = info.get("rows") or []
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Parcel Alerts"
+    ws.append([info.get("title") or "Parcel Alerts"])
+    ws["A1"].font = Font(bold=True, size=13)
+    ws.append([])
+    ws.append([label for _, label in ALERT_COLS])
+    for cell in ws[3]:
+        cell.font = Font(bold=True, color="FFFFFF")
+        cell.fill = PatternFill("solid", fgColor="00A884")
+    for r in rows:
+        ws.append([r.get(k, "") for k, _ in ALERT_COLS])
+    widths = {"A": 10, "B": 10, "C": 18, "D": 20, "E": 14, "F": 40, "G": 14, "H": 50, "I": 6}
+    for col, w in widths.items():
+        ws.column_dimensions[col].width = w
+    for row in ws.iter_rows(min_row=4):
+        for cell in row:
+            cell.alignment = Alignment(wrap_text=True, vertical="top")
+    ws.freeze_panes = "A4"
+    buf = io.BytesIO()
+    wb.save(buf)
+    stamp = (m.created_at + timedelta(hours=5)).strftime("%Y-%m-%d") if m.created_at else "alerts"
+    return Response(buf.getvalue(), mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": f'attachment; filename="parcel-alerts-{stamp}.xlsx"'})
 
 
 @app.route("/open")

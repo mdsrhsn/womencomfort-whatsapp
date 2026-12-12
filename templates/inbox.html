@@ -302,7 +302,7 @@ function renderMessages(msgs) {
     }
     const by = m.direction === "out" && m.sent_by ? `<div class="by">${esc(m.sent_by)}</div>` : "";
     const tpl = m.type === "template" ? '<div class="by">Template</div>' : "";
-    const rep = m.type === "alert" ? `<button class="linkbtn" style="color:#008069;font-weight:600;margin-right:8px" onclick="copyMsg(${m.id}, this)">📋 Copy</button>` :
+    const rep = m.type === "alert" ? `<button class="linkbtn" style="color:#008069;font-weight:600;margin-right:8px" onclick="copyMsg(${m.id}, this)">📋 Copy</button><a href="/alerts/${m.id}.xlsx" style="color:#008069;font-weight:600;margin-right:8px;text-decoration:none">⬇ Excel</a>` :
                 m.wamid ? `<span class="rep" onclick="setReply('${esc(m.wamid)}', this)">Reply</span>` : "";
     msgText[m.id] = m.body || "";
     out += `<div class="row"><div class="b ${m.direction === "in" ? "in" : "out"}" data-body="${esc((m.body || "").slice(0, 80))}">${by}${tpl}${media}${m.body ? linkify(m.body) : ""}
