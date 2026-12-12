@@ -1235,7 +1235,8 @@ def delete_alert_message(mid):
 
 
 ALERT_COLS = [("order", "Order"), ("courier", "Courier"), ("tracking", "Tracking"), ("customer", "Customer"),
-              ("phone", "Phone"), ("address", "Address"), ("city", "City"), ("issue", "Masla"), ("days", "Din")]
+              ("phone", "Phone"), ("address", "Address"), ("city", "City"), ("issue", "Masla"), ("days", "Din"),
+              ("reminder", "Kitni dafa"), ("first_sent", "Pehli dafa"), ("order_age", "Order kitna purana (din)")]
 
 
 @app.route("/alerts/<int:mid>.xlsx")
@@ -1261,7 +1262,7 @@ def alert_excel(mid):
         cell.fill = PatternFill("solid", fgColor="00A884")
     for r in rows:
         ws.append([r.get(k, "") for k, _ in ALERT_COLS])
-    widths = {"A": 10, "B": 10, "C": 18, "D": 20, "E": 14, "F": 40, "G": 14, "H": 50, "I": 6}
+    widths = {"A": 10, "B": 10, "C": 18, "D": 20, "E": 14, "F": 40, "G": 14, "H": 50, "I": 6, "J": 10, "K": 12, "L": 12}
     for col, w in widths.items():
         ws.column_dimensions[col].width = w
     for row in ws.iter_rows(min_row=4):
